@@ -47,6 +47,12 @@ const OP_DELAY: u8 = 0x28;
 const OP_REL_JUMP: u8 = 0x1F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    En,
+    Tr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
     Right,
@@ -85,13 +91,18 @@ impl MouseButton {
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            MouseButton::Left => "Sol Tık (Left)",
-            MouseButton::Right => "Sağ Tık (Right)",
-            MouseButton::Middle => "Orta Tık (Middle)",
-            MouseButton::Back => "Mouse 4 (Geri)",
-            MouseButton::Forward => "Mouse 5 (İleri)",
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (MouseButton::Left, Lang::En) => "Left Click",
+            (MouseButton::Right, Lang::En) => "Right Click",
+            (MouseButton::Middle, Lang::En) => "Middle Click",
+            (MouseButton::Back, Lang::En) => "Mouse 4 (Back)",
+            (MouseButton::Forward, Lang::En) => "Mouse 5 (Forward)",
+            (MouseButton::Left, Lang::Tr) => "Sol Tık",
+            (MouseButton::Right, Lang::Tr) => "Sağ Tık",
+            (MouseButton::Middle, Lang::Tr) => "Orta Tık",
+            (MouseButton::Back, Lang::Tr) => "Mouse 4 (Geri)",
+            (MouseButton::Forward, Lang::Tr) => "Mouse 5 (İleri)",
         }
     }
 }
@@ -104,11 +115,14 @@ pub enum StepAction {
 }
 
 impl StepAction {
-    pub fn label(self) -> &'static str {
-        match self {
-            StepAction::Click => "Tıkla (Bas+Bırak)",
-            StepAction::Press => "Bas (Down)",
-            StepAction::Release => "Bırak (Up)",
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (StepAction::Click, Lang::En) => "Click (Down+Up)",
+            (StepAction::Press, Lang::En) => "Press (Down)",
+            (StepAction::Release, Lang::En) => "Release (Up)",
+            (StepAction::Click, Lang::Tr) => "Tıkla (Bas+Bırak)",
+            (StepAction::Press, Lang::Tr) => "Bas (Down)",
+            (StepAction::Release, Lang::Tr) => "Bırak (Up)",
         }
     }
 }
@@ -121,11 +135,14 @@ pub enum TriggerMode {
 }
 
 impl TriggerMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            TriggerMode::Toggle => "Toggle (Bas: Başlat / Tekrar Bas: Durdur)",
-            TriggerMode::HoldToLoop => "Basılı Tut (Hold-to-Loop / Bırak: Durdur)",
-            TriggerMode::OneShot => "Tek Seferlik (One-Shot)",
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (TriggerMode::Toggle, Lang::En) => "Toggle (Press: Start / Press again: Stop)",
+            (TriggerMode::HoldToLoop, Lang::En) => "Hold-to-Loop (Repeat while held / Release: Stop)",
+            (TriggerMode::OneShot, Lang::En) => "One-Shot (Run once on press)",
+            (TriggerMode::Toggle, Lang::Tr) => "Toggle (Bas: Başlat / Tekrar Bas: Durdur)",
+            (TriggerMode::HoldToLoop, Lang::Tr) => "Basılı Tut (Hold-to-Loop / Bırak: Durdur)",
+            (TriggerMode::OneShot, Lang::Tr) => "Tek Seferlik (One-Shot)",
         }
     }
 }
@@ -179,7 +196,7 @@ fn push_delay(out: &mut Vec<u8>, mut ms: u32) {
 /// Compile a list of MacroSteps and TriggerMode into Bloody W90 16-bit bytecode.
 pub fn compile_macro(steps: &[MacroStep], mode: TriggerMode) -> Result<Vec<u8>, String> {
     if steps.is_empty() {
-        return Err("En az 1 makro adımı eklemelisiniz.".to_string());
+        return Err("Add at least 1 macro step.".to_string());
     }
 
     let mut body = Vec::new();
@@ -210,7 +227,7 @@ pub fn compile_macro(steps: &[MacroStep], mode: TriggerMode) -> Result<Vec<u8>, 
     let body_words = body.len() / 2;
     if matches!(mode, TriggerMode::Toggle | TriggerMode::HoldToLoop) && body_words > 128 {
         return Err(format!(
-            "Döngü gövdesi çok uzun ({body_words} komut, maks 128). Adım sayısını veya çok uzun gecikmeleri azaltın."
+            "Loop body too long ({body_words} instructions, max 128). Reduce steps or very long delays."
         ));
     }
 
@@ -241,7 +258,7 @@ pub fn compile_macro(steps: &[MacroStep], mode: TriggerMode) -> Result<Vec<u8>, 
 }
 
 /// Disassemble macro bytecode into human-readable lines for GUI preview.
-pub fn disassemble_macro(bytecode: &[u8]) -> String {
+pub fn disassemble_macro(bytecode: &[u8], lang: Lang) -> String {
     let mut lines = Vec::new();
     for (idx, chunk) in bytecode.chunks_exact(2).enumerate() {
         let p = chunk[0];
@@ -253,18 +270,18 @@ pub fn disassemble_macro(bytecode: &[u8]) -> String {
             _ => match op {
                 OP_MOUSE_DOWN => {
                     let name = MouseButton::from_mask(p)
-                        .map(|b| b.label())
-                        .unwrap_or("Bilinmeyen Tuş");
+                        .map(|b| b.label(lang))
+                        .unwrap_or("Unknown Button");
                     format!("MOUSE_DOWN {name} (0x{p:02x})")
                 }
                 OP_MOUSE_UP => {
                     let name = MouseButton::from_mask(p)
-                        .map(|b| b.label())
-                        .unwrap_or("Bilinmeyen Tuş");
+                        .map(|b| b.label(lang))
+                        .unwrap_or("Unknown Button");
                     format!("MOUSE_UP   {name} (0x{p:02x})")
                 }
                 OP_DELAY => format!("DELAY      {p} ms"),
-                OP_REL_JUMP => format!("LOOP_JUMP  {} komut", p as i8),
+                OP_REL_JUMP => format!("LOOP_JUMP  {} instr", p as i8),
                 _ => format!("RAW        {:02x} {:02x}", p, op),
             },
         };

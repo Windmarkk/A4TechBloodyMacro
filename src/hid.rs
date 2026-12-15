@@ -112,9 +112,9 @@ impl HidrawDevice {
 
     pub fn open_bloody_w90() -> Result<Self, String> {
         let info = Self::find_bloody_w90()
-            .map_err(|e| format!("sysfs okuma hatası: {e}"))?
+            .map_err(|e| format!("sysfs read error: {e}"))?
             .ok_or_else(|| {
-                "Bloody W90 (09da:105c, Interface 2) bulunamadı. VM passthrough kapalı ve fare bağlı mı?"
+                "Bloody W90 (09da:105c, Interface 2) not found. Is VM passthrough disabled and mouse connected?"
                     .to_string()
             })?;
 
@@ -125,11 +125,11 @@ impl HidrawDevice {
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied {
                     format!(
-                        "{} açılırken izin reddedildi (Permission denied). Aşağıdaki udev kuralını ekleyip fareyi çıkarıp takın veya sudo ile deneyin.",
+                        "Permission denied opening {}. Add the udev rule below and replug the mouse.",
                         info.path.display()
                     )
                 } else {
-                    format!("{} açılamadı: {e}", info.path.display())
+                    format!("Failed to open {}: {e}", info.path.display())
                 }
             })?;
 
@@ -142,7 +142,7 @@ impl HidrawDevice {
         let ret = unsafe { ioctl(self.file.as_raw_fd(), HIDIOCSFEATURE_64, buf.as_mut_ptr()) };
         if ret < 0 {
             let err = io::Error::last_os_error();
-            return Err(format!("HIDIOCSFEATURE hatası (cmd=0x{:02x}): {err}", report[1]));
+            return Err(format!("HIDIOCSFEATURE failed (cmd=0x{:02x}): {err}", report[1]));
         }
         Ok(())
     }
@@ -154,7 +154,7 @@ impl HidrawDevice {
         let ret = unsafe { ioctl(self.file.as_raw_fd(), HIDIOCGFEATURE_64, buf.as_mut_ptr()) };
         if ret < 0 {
             let err = io::Error::last_os_error();
-            return Err(format!("HIDIOCGFEATURE hatası: {err}"));
+            return Err(format!("HIDIOCGFEATURE failed: {err}"));
         }
         Ok(buf)
     }

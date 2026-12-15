@@ -5,8 +5,8 @@ use eframe::egui;
 use hid::{HidDeviceInfo, HidrawDevice};
 use protocol::{
     compile_macro, compute_checksum, decompile_macro0, disassemble_macro, patch_snapshot_macro0,
-    read_device_snapshot, save_backup, write_device_config, DeviceSnapshot, MacroStep, MouseButton,
-    StepAction, TriggerMode,
+    read_device_snapshot, save_backup, write_device_config, DeviceSnapshot, Lang, MacroStep,
+    MouseButton, StepAction, TriggerMode,
 };
 use std::path::PathBuf;
 
@@ -14,6 +14,7 @@ const UDEV_RULE: &str =
     r#"SUBSYSTEM=="hidraw", ATTRS{idVendor}=="09da", ATTRS{idProduct}=="105c", MODE="0666""#;
 
 struct BloodyApp {
+    lang: Lang,
     device_info: Option<HidDeviceInfo>,
     snapshot: Option<DeviceSnapshot>,
     trigger_mode: TriggerMode,
@@ -29,6 +30,7 @@ struct BloodyApp {
 impl Default for BloodyApp {
     fn default() -> Self {
         let mut app = Self {
+            lang: Lang::En,
             device_info: None,
             snapshot: None,
             trigger_mode: TriggerMode::Toggle,
@@ -39,7 +41,7 @@ impl Default for BloodyApp {
             }],
             default_action: StepAction::Click,
             default_delay_ms: 64,
-            status_msg: "Hazır. Başlamak için 'Fareden Oku' butonuna basın.".to_string(),
+            status_msg: "Ready. Click 'Read from Mouse' to begin.".to_string(),
             status_is_error: false,
             backed_up: false,
             show_udev_help: false,
@@ -50,6 +52,13 @@ impl Default for BloodyApp {
 }
 
 impl BloodyApp {
+    fn tr<'a>(&self, en: &'a str, tr: &'a str) -> &'a str {
+        match self.lang {
+            Lang::En => en,
+            Lang::Tr => tr,
+        }
+    }
+
     fn set_ok(&mut self, msg: impl Into<String>) {
         self.status_msg = msg.into();
         self.status_is_error = false;
@@ -73,17 +82,29 @@ impl BloodyApp {
                     .map(|i| format!("Interface {i}"))
                     .unwrap_or_else(|| "Interface ?".to_string());
                 self.device_info = Some(info);
-                self.set_ok(format!("Bloody W90 algılandı: {p} ({iface})"));
+                let msg = match self.lang {
+                    Lang::En => format!("Bloody W90 detected: {p} ({iface})"),
+                    Lang::Tr => format!("Bloody W90 algılandı: {p} ({iface})"),
+                };
+                self.set_ok(msg);
             }
             Ok(None) => {
                 self.device_info = None;
-                self.set_err(
-                    "Bloody W90 (09da:105c) bulunamadı. VM passthrough kapalı ve fare bağlı mı?",
-                );
+                let msg = self
+                    .tr(
+                        "Bloody W90 (09da:105c) not found. Check USB connection / VM passthrough.",
+                        "Bloody W90 (09da:105c) bulunamadı. VM passthrough kapalı ve fare bağlı mı?",
+                    )
+                    .to_string();
+                self.set_err(msg);
             }
             Err(e) => {
                 self.device_info = None;
-                self.set_err(format!("Aygıt tarama hatası: {e}"));
+                let msg = match self.lang {
+                    Lang::En => format!("Device scan error: {e}"),
+                    Lang::Tr => format!("Aygıt tarama hatası: {e}"),
+                };
+                self.set_err(msg);
             }
         }
     }
@@ -112,33 +133,58 @@ impl BloodyApp {
 
                 let jedec = snap.jedec_id;
                 self.snapshot = Some(snap);
-                self.set_ok(format!(
-                    "Fareden okundu! SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
-                    jedec[0],
-                    jedec[1],
-                    jedec[2],
-                    stored_csum,
-                    if csum_ok {
-                        "DOĞRULANDI"
-                    } else {
-                        "FARKLI - dikkat"
-                    }
-                ));
+                let msg = match self.lang {
+                    Lang::En => format!(
+                        "Read complete! SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
+                        jedec[0],
+                        jedec[1],
+                        jedec[2],
+                        stored_csum,
+                        if csum_ok { "VERIFIED" } else { "MISMATCH" }
+                    ),
+                    Lang::Tr => format!(
+                        "Fareden okundu! SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
+                        jedec[0],
+                        jedec[1],
+                        jedec[2],
+                        stored_csum,
+                        if csum_ok { "DOĞRULANDI" } else { "FARKLI" }
+                    ),
+                };
+                self.set_ok(msg);
             }
-            Err(e) => self.set_err(format!("Okuma hatası: {e}")),
+            Err(e) => {
+                let msg = match self.lang {
+                    Lang::En => format!("Read error: {e}"),
+                    Lang::Tr => format!("Okuma hatası: {e}"),
+                };
+                self.set_err(msg);
+            }
         }
     }
 
     fn backup_now(&mut self) {
         let Some(snap) = &self.snapshot else {
-            self.set_err("Önce 'Fareden Oku' ile mevcut belleği okuyun.");
+            let msg = self
+                .tr(
+                    "Read from the mouse first before taking a backup.",
+                    "Önce 'Fareden Oku' ile mevcut belleği okuyun.",
+                )
+                .to_string();
+            self.set_err(msg);
             return;
         };
         let dir = PathBuf::from("backups");
         match save_backup(snap, &dir) {
             Ok(()) => {
                 self.backed_up = true;
-                self.set_ok("Yedek kaydedildi: ./backups/mcu_e200.bin ve ./backups/spi_40000.bin");
+                let msg = self
+                    .tr(
+                        "Backup saved: ./backups/mcu_e200.bin and ./backups/spi_40000.bin",
+                        "Yedek kaydedildi: ./backups/mcu_e200.bin ve ./backups/spi_40000.bin",
+                    )
+                    .to_string();
+                self.set_ok(msg);
             }
             Err(e) => self.set_err(e),
         }
@@ -166,7 +212,11 @@ impl BloodyApp {
             match read_device_snapshot(&dev) {
                 Ok(snap) => self.snapshot = Some(snap),
                 Err(e) => {
-                    self.set_err(format!("Yazma öncesi okuma başarısız: {e}"));
+                    let msg = match self.lang {
+                        Lang::En => format!("Pre-flash read failed: {e}"),
+                        Lang::Tr => format!("Yazma öncesi okuma başarısız: {e}"),
+                    };
+                    self.set_err(msg);
                     return;
                 }
             }
@@ -183,7 +233,11 @@ impl BloodyApp {
         let (new_mcu, new_spi) = match patch_snapshot_macro0(snap, &bytecode, self.trigger_mode) {
             Ok(pair) => pair,
             Err(e) => {
-                self.set_err(format!("Yama hatası: {e}"));
+                let msg = match self.lang {
+                    Lang::En => format!("Patch error: {e}"),
+                    Lang::Tr => format!("Yama hatası: {e}"),
+                };
+                self.set_err(msg);
                 return;
             }
         };
@@ -196,40 +250,74 @@ impl BloodyApp {
                     mcu: new_mcu,
                     spi: new_spi,
                 });
-                self.set_ok(format!(
-                    "Başarıyla fareye yazıldı! (Mouse 4, {} byte, Checksum: 0x{:08x}) — Mouse 4 tuşunu test edebilirsiniz.",
-                    bytecode.len(),
-                    new_csum
-                ));
+                let msg = match self.lang {
+                    Lang::En => format!(
+                        "Flashed successfully! (Mouse 4, {} bytes, Checksum: 0x{:08x}) — Ready to test.",
+                        bytecode.len(),
+                        new_csum
+                    ),
+                    Lang::Tr => format!(
+                        "Başarıyla fareye yazıldı! (Mouse 4, {} byte, Checksum: 0x{:08x}) — Mouse 4 tuşunu test edebilirsiniz.",
+                        bytecode.len(),
+                        new_csum
+                    ),
+                };
+                self.set_ok(msg);
             }
-            Err(e) => self.set_err(format!("Yazma hatası: {e}")),
+            Err(e) => {
+                let msg = match self.lang {
+                    Lang::En => format!("Flash error: {e}"),
+                    Lang::Tr => format!("Yazma hatası: {e}"),
+                };
+                self.set_err(msg);
+            }
         }
     }
 }
 
 impl eframe::App for BloodyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let lang = self.lang;
+
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.heading("Bloody W90 Linux Makro Programlayıcı");
+                ui.heading(self.tr(
+                    "Bloody W90 Linux Macro Programmer",
+                    "Bloody W90 Linux Makro Programlayıcı",
+                ));
                 ui.separator();
                 if let Some(info) = &self.device_info {
                     ui.colored_label(
                         egui::Color32::from_rgb(100, 220, 120),
-                        format!("● Bağlı ({})", info.path.display()),
+                        format!(
+                            "● {} ({})",
+                            self.tr("Connected", "Bağlı"),
+                            info.path.display()
+                        ),
                     );
                 } else {
-                    ui.colored_label(egui::Color32::from_rgb(240, 100, 100), "● Bağlı Değil");
+                    ui.colored_label(
+                        egui::Color32::from_rgb(240, 100, 100),
+                        format!("● {}", self.tr("Disconnected", "Bağlı Değil")),
+                    );
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("💾 Yedek Al").clicked() {
+                    // EN / TR language switcher
+                    ui.selectable_value(&mut self.lang, Lang::Tr, "TR");
+                    ui.selectable_value(&mut self.lang, Lang::En, "EN");
+                    ui.separator();
+
+                    if ui.button(self.tr("💾 Backup", "💾 Yedek Al")).clicked() {
                         self.backup_now();
                     }
-                    if ui.button("📥 Fareden Oku").clicked() {
+                    if ui
+                        .button(self.tr("📥 Read from Mouse", "📥 Fareden Oku"))
+                        .clicked()
+                    {
                         self.read_from_mouse();
                     }
-                    if ui.button("🔄 Yenile").clicked() {
+                    if ui.button(self.tr("🔄 Refresh", "🔄 Yenile")).clicked() {
                         self.refresh_device();
                     }
                 });
@@ -248,7 +336,10 @@ impl eframe::App for BloodyApp {
 
             if self.show_udev_help {
                 ui.separator();
-                ui.label("Linux udev izni için terminalde şu komutu çalıştırıp fareyi çıkarıp takın:");
+                ui.label(self.tr(
+                    "Run this in a terminal to grant hidraw permission, then replug the mouse:",
+                    "Linux udev izni için terminalde şu komutu çalıştırıp fareyi çıkarıp takın:",
+                ));
                 let cmd = format!(
                     "echo '{UDEV_RULE}' | sudo tee /etc/udev/rules.d/99-bloody-w90.rules && sudo udevadm control --reload-rules && sudo udevadm trigger"
                 );
@@ -259,7 +350,7 @@ impl eframe::App for BloodyApp {
                             .desired_width(ui.available_width() - 90.0)
                             .font(egui::TextStyle::Monospace),
                     );
-                    if ui.button("Kopyala").clicked() {
+                    if ui.button(self.tr("Copy", "Kopyala")).clicked() {
                         ui.output_mut(|o| o.copied_text = cmd);
                     }
                 });
@@ -271,64 +362,73 @@ impl eframe::App for BloodyApp {
             ui.columns(2, |cols| {
                 // LEFT COLUMN: Macro Editor
                 cols[0].group(|ui| {
-                    ui.heading("1. Hedef Tuş & Tetikleme Modu");
-                    ui.label("Hedef Fiziksel Tuş: Mouse 4 (Yan Geri Tuşu)");
+                    ui.heading(self.tr(
+                        "1. Target Button & Trigger Mode",
+                        "1. Hedef Tuş & Tetikleme Modu",
+                    ));
+                    ui.label(self.tr(
+                        "Target Physical Button: Mouse 4 (Back Side Button)",
+                        "Hedef Fiziksel Tuş: Mouse 4 (Yan Geri Tuşu)",
+                    ));
                     ui.add_space(4.0);
                     ui.radio_value(
                         &mut self.trigger_mode,
                         TriggerMode::Toggle,
-                        TriggerMode::Toggle.label(),
+                        TriggerMode::Toggle.label(lang),
                     );
                     ui.radio_value(
                         &mut self.trigger_mode,
                         TriggerMode::HoldToLoop,
-                        TriggerMode::HoldToLoop.label(),
+                        TriggerMode::HoldToLoop.label(lang),
                     );
                     ui.radio_value(
                         &mut self.trigger_mode,
                         TriggerMode::OneShot,
-                        TriggerMode::OneShot.label(),
+                        TriggerMode::OneShot.label(lang),
                     );
                 });
 
                 cols[0].add_space(8.0);
 
                 cols[0].group(|ui| {
-                    ui.heading("2. Hızlı Adım Ekle");
+                    ui.heading(self.tr("2. Quick Add Step", "2. Hızlı Adım Ekle"));
                     ui.horizontal(|ui| {
-                        ui.label("Aksiyon:");
+                        ui.label(self.tr("Action:", "Aksiyon:"));
                         egui::ComboBox::from_id_source("default_action")
-                            .selected_text(self.default_action.label())
+                            .selected_text(self.default_action.label(lang))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
                                     &mut self.default_action,
                                     StepAction::Click,
-                                    StepAction::Click.label(),
+                                    StepAction::Click.label(lang),
                                 );
                                 ui.selectable_value(
                                     &mut self.default_action,
                                     StepAction::Press,
-                                    StepAction::Press.label(),
+                                    StepAction::Press.label(lang),
                                 );
                                 ui.selectable_value(
                                     &mut self.default_action,
                                     StepAction::Release,
-                                    StepAction::Release.label(),
+                                    StepAction::Release.label(lang),
                                 );
                             });
-                        ui.label("Gecikme (ms):");
+                        ui.label(self.tr("Delay (ms):", "Gecikme (ms):"));
                         ui.add(
                             egui::DragValue::new(&mut self.default_delay_ms)
                                 .clamp_range(25..=5000)
                                 .speed(1.0),
                         )
-                        .on_hover_text("Bloody W90 donanımı için kararlı minimum gecikme: 25 ms");
+                        .on_hover_text(self.tr(
+                            "Stable minimum delay for Bloody W90 hardware: 25 ms",
+                            "Bloody W90 donanımı için kararlı minimum gecikme: 25 ms",
+                        ));
                     });
 
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
                         for btn in MouseButton::ALL {
-                            if ui.button(format!("+ {}", btn.label())).clicked() {
+                            if ui.button(format!("+ {}", btn.label(lang))).clicked() {
                                 self.steps.push(MacroStep {
                                     button: btn,
                                     action: self.default_action,
@@ -343,9 +443,12 @@ impl eframe::App for BloodyApp {
 
                 cols[0].group(|ui| {
                     ui.horizontal(|ui| {
-                        ui.heading(format!("3. Makro Adımları ({})", self.steps.len()));
+                        ui.heading(match lang {
+                            Lang::En => format!("3. Macro Steps ({})", self.steps.len()),
+                            Lang::Tr => format!("3. Makro Adımları ({})", self.steps.len()),
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("🗑 Temizle").clicked() {
+                            if ui.button(self.tr("🗑 Clear", "🗑 Temizle")).clicked() {
                                 self.steps.clear();
                             }
                         });
@@ -366,31 +469,35 @@ impl eframe::App for BloodyApp {
 
                                     egui::ComboBox::from_id_source(("btn", i))
                                         .width(120.0)
-                                        .selected_text(step.button.label())
+                                        .selected_text(step.button.label(lang))
                                         .show_ui(ui, |ui| {
                                             for b in MouseButton::ALL {
-                                                ui.selectable_value(&mut step.button, b, b.label());
+                                                ui.selectable_value(
+                                                    &mut step.button,
+                                                    b,
+                                                    b.label(lang),
+                                                );
                                             }
                                         });
 
                                     egui::ComboBox::from_id_source(("act", i))
                                         .width(115.0)
-                                        .selected_text(step.action.label())
+                                        .selected_text(step.action.label(lang))
                                         .show_ui(ui, |ui| {
                                             ui.selectable_value(
                                                 &mut step.action,
                                                 StepAction::Click,
-                                                StepAction::Click.label(),
+                                                StepAction::Click.label(lang),
                                             );
                                             ui.selectable_value(
                                                 &mut step.action,
                                                 StepAction::Press,
-                                                StepAction::Press.label(),
+                                                StepAction::Press.label(lang),
                                             );
                                             ui.selectable_value(
                                                 &mut step.action,
                                                 StepAction::Release,
-                                                StepAction::Release.label(),
+                                                StepAction::Release.label(lang),
                                             );
                                         });
 
@@ -399,7 +506,10 @@ impl eframe::App for BloodyApp {
                                             .clamp_range(25..=5000)
                                             .suffix(" ms"),
                                     )
-                                    .on_hover_text("Kararlı minimum: 25 ms");
+                                    .on_hover_text(match lang {
+                                        Lang::En => "Stable minimum: 25 ms",
+                                        Lang::Tr => "Kararlı minimum: 25 ms",
+                                    });
 
                                     if ui.add_enabled(i > 0, egui::Button::new("⬆")).clicked() {
                                         move_up = Some(i);
@@ -428,15 +538,25 @@ impl eframe::App for BloodyApp {
 
                 // RIGHT COLUMN: Bytecode Preview & Flash
                 cols[1].group(|ui| {
-                    ui.heading("Bytecode Önizleme (SPI @ 0x40000)");
+                    ui.heading(self.tr(
+                        "Bytecode Preview (SPI @ 0x40000)",
+                        "Bytecode Önizleme (SPI @ 0x40000)",
+                    ));
                     match compile_macro(&self.steps, self.trigger_mode) {
                         Ok(code) => {
-                            ui.label(format!(
-                                "Boyut: {} byte ({} komut)",
-                                code.len(),
-                                code.len() / 2
-                            ));
-                            let mut text = disassemble_macro(&code);
+                            ui.label(match lang {
+                                Lang::En => format!(
+                                    "Size: {} bytes ({} instructions)",
+                                    code.len(),
+                                    code.len() / 2
+                                ),
+                                Lang::Tr => format!(
+                                    "Boyut: {} byte ({} komut)",
+                                    code.len(),
+                                    code.len() / 2
+                                ),
+                            });
+                            let mut text = disassemble_macro(&code, lang);
                             egui::ScrollArea::vertical()
                                 .id_source("bytecode_scroll")
                                 .max_height(300.0)
@@ -458,25 +578,49 @@ impl eframe::App for BloodyApp {
                 cols[1].add_space(12.0);
 
                 cols[1].group(|ui| {
-                    ui.heading("Fareye Yazma (512 KB SPI Flash)");
+                    ui.heading(self.tr(
+                        "Flash to Mouse (512 KB SPI Flash)",
+                        "Fareye Yazma (512 KB SPI Flash)",
+                    ));
                     if let Some(snap) = &self.snapshot {
-                        ui.label(format!(
-                            "Bellek hazır — SPI Flash JEDEC: {:02x} {:02x} {:02x} (Yedek: {})",
-                            snap.jedec_id[0],
-                            snap.jedec_id[1],
-                            snap.jedec_id[2],
-                            if self.backed_up { "Alındı" } else { "Yazarken otomatik alınır" }
-                        ));
+                        ui.label(match lang {
+                            Lang::En => format!(
+                                "Memory ready — SPI Flash JEDEC: {:02x} {:02x} {:02x} (Backup: {})",
+                                snap.jedec_id[0],
+                                snap.jedec_id[1],
+                                snap.jedec_id[2],
+                                if self.backed_up {
+                                    "Saved"
+                                } else {
+                                    "Auto-saved on write"
+                                }
+                            ),
+                            Lang::Tr => format!(
+                                "Bellek hazır — SPI Flash JEDEC: {:02x} {:02x} {:02x} (Yedek: {})",
+                                snap.jedec_id[0],
+                                snap.jedec_id[1],
+                                snap.jedec_id[2],
+                                if self.backed_up {
+                                    "Alındı"
+                                } else {
+                                    "Yazarken otomatik alınır"
+                                }
+                            ),
+                        });
                     } else {
-                        ui.label(
+                        ui.label(self.tr(
+                            "Note: On first write, existing memory is automatically read and backed up to ./backups/.",
                             "Not: İlk yazmada önce farenin mevcut belleği okunup ./backups altına yedeklenir.",
-                        );
+                        ));
                     }
                     ui.add_space(8.0);
                     let btn = egui::Button::new(
-                        egui::RichText::new("⚡ Fareye Yaz (Mouse 4)")
-                            .size(18.0)
-                            .strong(),
+                        egui::RichText::new(self.tr(
+                            "⚡ Flash to Mouse (Mouse 4)",
+                            "⚡ Fareye Yaz (Mouse 4)",
+                        ))
+                        .size(18.0)
+                        .strong(),
                     )
                     .min_size(egui::vec2(ui.available_width(), 44.0))
                     .fill(egui::Color32::from_rgb(35, 115, 70));
@@ -493,13 +637,13 @@ impl eframe::App for BloodyApp {
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([980.0, 620.0])
-            .with_min_inner_size([840.0, 520.0]),
+            .with_inner_size([1000.0, 620.0])
+            .with_min_inner_size([860.0, 520.0]),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Bloody W90 Linux Makro Programlayıcı",
+        "Bloody W90 Linux Macro Programmer",
         options,
         Box::new(|cc| {
             cc.egui_ctx.set_visuals(egui::Visuals::dark());

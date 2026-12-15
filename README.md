@@ -80,10 +80,10 @@ cargo test
 
 ## Usage
 
-1. Click **📥 Fareden Oku** (Read from Mouse) to read the live SPI flash and verify the JEDEC ID (`5e 60 13`) and checksum.
+1. Click **📥 Read from Mouse** to read the live SPI flash and verify the JEDEC ID (`5e 60 13`) and checksum. *(You can switch between **EN / TR** in the top-right corner.)*
 2. Choose a trigger mode (**Toggle**, **Hold-to-Loop**, or **One-Shot**).
 3. Add mouse button steps and configure delays (`>= 25 ms` recommended for stable hardware timing).
-4. Click **⚡ Fareye Yaz (Mouse 4)** to flash the macro directly to the mouse's onboard memory.
+4. Click **⚡ Flash to Mouse (Mouse 4)** to flash the macro directly to the mouse's onboard memory.
 
 ---
 
