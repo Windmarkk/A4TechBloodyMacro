@@ -1,8 +1,10 @@
 mod hid;
+mod profiles;
 mod protocol;
 
 use eframe::egui;
 use hid::{HidDeviceInfo, HidrawDevice};
+use profiles::{delete_profile, load_all_profiles, save_profile, MacroProfile};
 use protocol::{
     compile_macro, compute_checksum, decompile_macro0, disassemble_macro, patch_snapshot_macro0,
     read_device_snapshot, save_backup, write_device_config, DeviceSnapshot, Lang, MacroStep,
@@ -17,6 +19,9 @@ struct BloodyApp {
     lang: Lang,
     device_info: Option<HidDeviceInfo>,
     snapshot: Option<DeviceSnapshot>,
+    profiles: Vec<MacroProfile>,
+    active_profile_idx: usize,
+    profile_name_input: String,
     target_button: TargetButton,
     trigger_mode: TriggerMode,
     steps: Vec<MacroStep>,
@@ -30,17 +35,18 @@ struct BloodyApp {
 
 impl Default for BloodyApp {
     fn default() -> Self {
+        let profiles = load_all_profiles();
+        let first = profiles[0].clone();
         let mut app = Self {
             lang: Lang::En,
             device_info: None,
             snapshot: None,
-            target_button: TargetButton::Mouse4,
-            trigger_mode: TriggerMode::Toggle,
-            steps: vec![MacroStep {
-                button: MouseButton::Left,
-                action: StepAction::Click,
-                delay_ms: 64,
-            }],
+            profiles,
+            active_profile_idx: 0,
+            profile_name_input: first.name,
+            target_button: first.target_button,
+            trigger_mode: first.trigger_mode,
+            steps: first.steps,
             default_action: StepAction::Click,
             default_delay_ms: 64,
             status_msg: "Ready. Click 'Read from Mouse' to begin.".to_string(),
@@ -54,6 +60,127 @@ impl Default for BloodyApp {
 }
 
 impl BloodyApp {
+    fn select_profile(&mut self, idx: usize) {
+        if let Some(p) = self.profiles.get(idx).cloned() {
+            self.active_profile_idx = idx;
+            self.profile_name_input = p.name.clone();
+            self.target_button = p.target_button;
+            self.trigger_mode = p.trigger_mode;
+            self.steps = p.steps;
+            let msg = match self.lang {
+                Lang::En => format!("Loaded profile: {}", p.name),
+                Lang::Tr => format!("Profil yüklendi: {}", p.name),
+            };
+            self.set_ok(msg);
+        }
+    }
+
+    fn save_current_profile(&mut self) {
+        let new_name = self.profile_name_input.trim().to_string();
+        if new_name.is_empty() {
+            let msg = self
+                .tr("Profile name cannot be empty.", "Profil adı boş olamaz.")
+                .to_string();
+            self.set_err(msg);
+            return;
+        }
+        let old_name = self
+            .profiles
+            .get(self.active_profile_idx)
+            .map(|p| p.name.clone());
+
+        let updated = MacroProfile {
+            name: new_name.clone(),
+            target_button: self.target_button,
+            trigger_mode: self.trigger_mode,
+            steps: self.steps.clone(),
+        };
+
+        match save_profile(&updated) {
+            Ok(path) => {
+                if let Some(old) = old_name {
+                    if old != new_name {
+                        let _ = delete_profile(&old);
+                    }
+                }
+                if let Some(slot) = self.profiles.get_mut(self.active_profile_idx) {
+                    *slot = updated;
+                } else {
+                    self.profiles.push(updated);
+                    self.active_profile_idx = self.profiles.len() - 1;
+                }
+                let msg = match self.lang {
+                    Lang::En => format!("Profile '{new_name}' saved ({})", path.display()),
+                    Lang::Tr => format!("'{new_name}' profili kaydedildi ({})", path.display()),
+                };
+                self.set_ok(msg);
+            }
+            Err(e) => self.set_err(e),
+        }
+    }
+
+    fn create_new_profile(&mut self) {
+        let mut n = self.profiles.len() + 1;
+        let name = loop {
+            let cand = format!("Profile {n}");
+            if !self
+                .profiles
+                .iter()
+                .any(|p| p.name.eq_ignore_ascii_case(&cand))
+            {
+                break cand;
+            }
+            n += 1;
+        };
+        let p = MacroProfile {
+            name: name.clone(),
+            target_button: TargetButton::Mouse4,
+            trigger_mode: TriggerMode::Toggle,
+            steps: vec![MacroStep {
+                button: MouseButton::Left,
+                action: StepAction::Click,
+                delay_ms: 64,
+            }],
+        };
+        if let Err(e) = save_profile(&p) {
+            self.set_err(e);
+            return;
+        }
+        self.profiles.push(p);
+        let idx = self.profiles.len() - 1;
+        self.select_profile(idx);
+        let msg = match self.lang {
+            Lang::En => format!("Created new profile: {name}"),
+            Lang::Tr => format!("Yeni profil oluşturuldu: {name}"),
+        };
+        self.set_ok(msg);
+    }
+
+    fn delete_active_profile(&mut self) {
+        if self.profiles.len() <= 1 {
+            let msg = self
+                .tr(
+                    "At least 1 profile must remain.",
+                    "En az 1 profil kalmalıdır.",
+                )
+                .to_string();
+            self.set_err(msg);
+            return;
+        }
+        let name = self.profiles[self.active_profile_idx].name.clone();
+        if let Err(e) = delete_profile(&name) {
+            self.set_err(e);
+            return;
+        }
+        self.profiles.remove(self.active_profile_idx);
+        let next_idx = self.active_profile_idx.min(self.profiles.len() - 1);
+        self.select_profile(next_idx);
+        let msg = match self.lang {
+            Lang::En => format!("Deleted profile: {name}"),
+            Lang::Tr => format!("Profil silindi: {name}"),
+        };
+        self.set_ok(msg);
+    }
     fn tr<'a>(&self, en: &'a str, tr: &'a str) -> &'a str {
         match self.lang {
             Lang::En => en,
@@ -327,6 +454,49 @@ impl eframe::App for BloodyApp {
                         self.refresh_device();
                     }
                 });
+            });
+            ui.add_space(4.0);
+        });
+
+        egui::TopBottomPanel::top("profiles_bar").show(ctx, |ui| {
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(self.tr("Profiles:", "Profiller:"));
+
+                let mut clicked_idx: Option<usize> = None;
+                for (idx, p) in self.profiles.iter().enumerate() {
+                    let selected = idx == self.active_profile_idx;
+                    if ui.selectable_label(selected, &p.name).clicked() && !selected {
+                        clicked_idx = Some(idx);
+                    }
+                }
+                if let Some(idx) = clicked_idx {
+                    self.select_profile(idx);
+                }
+
+                ui.separator();
+                ui.label(self.tr("Name:", "Ad:"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.profile_name_input).desired_width(130.0),
+                );
+                if ui
+                    .button(self.tr("💾 Save Profile", "💾 Profili Kaydet"))
+                    .clicked()
+                {
+                    self.save_current_profile();
+                }
+                if ui.button(self.tr("➕ New", "➕ Yeni")).clicked() {
+                    self.create_new_profile();
+                }
+                if ui
+                    .add_enabled(
+                        self.profiles.len() > 1,
+                        egui::Button::new(self.tr("🗑 Delete", "🗑 Sil")),
+                    )
+                    .clicked()
+                {
+                    self.delete_active_profile();
+                }
             });
             ui.add_space(4.0);
         });

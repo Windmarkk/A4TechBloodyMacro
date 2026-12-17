@@ -91,7 +91,7 @@ cargo test
 
 - [x] Target button selector (Mouse 4, Mouse 5, Middle Click, Right Click)
 - [ ] Keyboard keycode macro steps (`XX 21` / `XX 20` opcodes)
-- [ ] Save & load macro presets (TOML/JSON)
+- [x] Save & load macro presets (`.profile` files in `~/.config/bloody-linux/profiles/`)
 - [ ] Multiple profile / Core support
 
 ## Disclaimer
