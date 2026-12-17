@@ -6,7 +6,7 @@ use hid::{HidDeviceInfo, HidrawDevice};
 use protocol::{
     compile_macro, compute_checksum, decompile_macro0, disassemble_macro, patch_snapshot_macro0,
     read_device_snapshot, save_backup, write_device_config, DeviceSnapshot, Lang, MacroStep,
-    MouseButton, StepAction, TriggerMode,
+    MouseButton, StepAction, TargetButton, TriggerMode,
 };
 use std::path::PathBuf;
 
@@ -17,6 +17,7 @@ struct BloodyApp {
     lang: Lang,
     device_info: Option<HidDeviceInfo>,
     snapshot: Option<DeviceSnapshot>,
+    target_button: TargetButton,
     trigger_mode: TriggerMode,
     steps: Vec<MacroStep>,
     default_action: StepAction,
@@ -33,6 +34,7 @@ impl Default for BloodyApp {
             lang: Lang::En,
             device_info: None,
             snapshot: None,
+            target_button: TargetButton::Mouse4,
             trigger_mode: TriggerMode::Toggle,
             steps: vec![MacroStep {
                 button: MouseButton::Left,
@@ -125,17 +127,19 @@ impl BloodyApp {
                 let calc_csum = compute_checksum(&snap.mcu, &snap.spi);
                 let csum_ok = stored_csum == calc_csum;
 
-                let (mode, steps) = decompile_macro0(&snap);
+                let (target, mode, steps) = decompile_macro0(&snap);
+                self.target_button = target;
                 self.trigger_mode = mode;
                 if !steps.is_empty() {
                     self.steps = steps;
                 }
 
                 let jedec = snap.jedec_id;
+                let tgt_lbl = target.short_label(self.lang);
                 self.snapshot = Some(snap);
                 let msg = match self.lang {
                     Lang::En => format!(
-                        "Read complete! SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
+                        "Read complete! Target: {tgt_lbl} | SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
                         jedec[0],
                         jedec[1],
                         jedec[2],
@@ -143,7 +147,7 @@ impl BloodyApp {
                         if csum_ok { "VERIFIED" } else { "MISMATCH" }
                     ),
                     Lang::Tr => format!(
-                        "Fareden okundu! SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
+                        "Fareden okundu! Hedef: {tgt_lbl} | SPI JEDEC: {:02x} {:02x} {:02x} | Checksum: 0x{:08x} ({})",
                         jedec[0],
                         jedec[1],
                         jedec[2],
@@ -230,21 +234,23 @@ impl BloodyApp {
             self.backed_up = true;
         }
 
-        let (new_mcu, new_spi) = match patch_snapshot_macro0(snap, &bytecode, self.trigger_mode) {
-            Ok(pair) => pair,
-            Err(e) => {
-                let msg = match self.lang {
-                    Lang::En => format!("Patch error: {e}"),
-                    Lang::Tr => format!("Yama hatası: {e}"),
-                };
-                self.set_err(msg);
-                return;
-            }
-        };
+        let (new_mcu, new_spi) =
+            match patch_snapshot_macro0(snap, &bytecode, self.trigger_mode, self.target_button) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    let msg = match self.lang {
+                        Lang::En => format!("Patch error: {e}"),
+                        Lang::Tr => format!("Yama hatası: {e}"),
+                    };
+                    self.set_err(msg);
+                    return;
+                }
+            };
 
         match write_device_config(&dev, &new_mcu, &new_spi) {
             Ok(()) => {
                 let new_csum = u32::from_le_bytes(new_mcu[4..8].try_into().unwrap_or([0; 4]));
+                let tgt_lbl = self.target_button.short_label(self.lang);
                 self.snapshot = Some(DeviceSnapshot {
                     jedec_id: snap.jedec_id,
                     mcu: new_mcu,
@@ -252,12 +258,12 @@ impl BloodyApp {
                 });
                 let msg = match self.lang {
                     Lang::En => format!(
-                        "Flashed successfully! (Mouse 4, {} bytes, Checksum: 0x{:08x}) — Ready to test.",
+                        "Flashed successfully! ({tgt_lbl}, {} bytes, Checksum: 0x{:08x}) — Ready to test.",
                         bytecode.len(),
                         new_csum
                     ),
                     Lang::Tr => format!(
-                        "Başarıyla fareye yazıldı! (Mouse 4, {} byte, Checksum: 0x{:08x}) — Mouse 4 tuşunu test edebilirsiniz.",
+                        "Başarıyla fareye yazıldı! ({tgt_lbl}, {} byte, Checksum: 0x{:08x}) — {tgt_lbl} tuşunu test edebilirsiniz.",
                         bytecode.len(),
                         new_csum
                     ),
@@ -366,10 +372,12 @@ impl eframe::App for BloodyApp {
                         "1. Target Button & Trigger Mode",
                         "1. Hedef Tuş & Tetikleme Modu",
                     ));
-                    ui.label(self.tr(
-                        "Target Physical Button: Mouse 4 (Back Side Button)",
-                        "Hedef Fiziksel Tuş: Mouse 4 (Yan Geri Tuşu)",
-                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(self.tr("Target Button:", "Hedef Tuş:"));
+                        for btn in TargetButton::ALL {
+                            ui.selectable_value(&mut self.target_button, btn, btn.label(lang));
+                        }
+                    });
                     ui.add_space(4.0);
                     ui.radio_value(
                         &mut self.trigger_mode,
@@ -614,13 +622,18 @@ impl eframe::App for BloodyApp {
                         ));
                     }
                     ui.add_space(8.0);
+                    let flash_label = match lang {
+                        Lang::En => format!(
+                            "⚡ Flash to Mouse ({})",
+                            self.target_button.short_label(lang)
+                        ),
+                        Lang::Tr => format!(
+                            "⚡ Fareye Yaz ({})",
+                            self.target_button.short_label(lang)
+                        ),
+                    };
                     let btn = egui::Button::new(
-                        egui::RichText::new(self.tr(
-                            "⚡ Flash to Mouse (Mouse 4)",
-                            "⚡ Fareye Yaz (Mouse 4)",
-                        ))
-                        .size(18.0)
-                        .strong(),
+                        egui::RichText::new(flash_label).size(18.0).strong(),
                     )
                     .min_size(egui::vec2(ui.available_width(), 44.0))
                     .fill(egui::Color32::from_rgb(35, 115, 70));

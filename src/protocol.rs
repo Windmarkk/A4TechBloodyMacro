@@ -17,16 +17,17 @@ pub const SPI_SECTOR_SIZE: usize = 0x1000;
 const BASE_MCU_TEMPLATE: &[u8; MCU_TOTAL_LEN] = include_bytes!("base_mcu.bin");
 const BASE_MCU_M0_WORDS: i32 = 11;
 
-// Standard button mapping signature at 0xE268..0xE273 (Left, Right, Middle press/release)
-const EXPECTED_CORE_BTNS: [u8; 12] = [
-    0x01, 0x25, 0x01, 0x24, 0x02, 0x25, 0x02, 0x24, 0x04, 0x25, 0x04, 0x24,
-];
+// Standard Left Click mapping signature at 0xE268..0xE26B (always protected)
+const EXPECTED_LEFT_BTN: [u8; 4] = [0x01, 0x25, 0x01, 0x24];
 
 // MCU config offsets relative to MCU_BASE (0xE200)
 const OFF_MAGIC: usize = 0x0000;
 const OFF_CHECKSUM: usize = 0x0004;
-const OFF_MOUSE4_PRESS: usize = 0x0074; // 0xE274
-const OFF_MOUSE4_RELEASE: usize = 0x0076; // 0xE276
+const OFF_LEFT_BTN: usize = 0x0068; // 0xE268
+const OFF_RIGHT_BTN: usize = 0x006C; // 0xE26C
+const OFF_MIDDLE_BTN: usize = 0x0070; // 0xE270
+const OFF_MOUSE4_BTN: usize = 0x0074; // 0xE274
+const OFF_MOUSE5_BTN: usize = 0x0078; // 0xE278
 
 // Pointer table entries (u32 LE, relative to MCU_BASE)
 const OFF_PTR_TABLE_START: usize = 0x03F6; // 0xE5F6
@@ -50,6 +51,86 @@ const OP_REL_JUMP: u8 = 0x1F;
 pub enum Lang {
     En,
     Tr,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetButton {
+    Mouse4,
+    Mouse5,
+    Middle,
+    Right,
+}
+
+impl TargetButton {
+    pub const ALL: [TargetButton; 4] = [
+        TargetButton::Mouse4,
+        TargetButton::Mouse5,
+        TargetButton::Middle,
+        TargetButton::Right,
+    ];
+
+    pub fn mcu_offset(self) -> usize {
+        match self {
+            TargetButton::Mouse4 => OFF_MOUSE4_BTN,
+            TargetButton::Mouse5 => OFF_MOUSE5_BTN,
+            TargetButton::Middle => OFF_MIDDLE_BTN,
+            TargetButton::Right => OFF_RIGHT_BTN,
+        }
+    }
+
+    pub fn default_bytes(self) -> [u8; 4] {
+        match self {
+            TargetButton::Mouse4 => [0x08, 0x25, 0x08, 0x24],
+            TargetButton::Mouse5 => [0x10, 0x25, 0x10, 0x24],
+            TargetButton::Middle => [0x04, 0x25, 0x04, 0x24],
+            TargetButton::Right => [0x02, 0x25, 0x02, 0x24],
+        }
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (TargetButton::Mouse4, Lang::En) => "Mouse 4 (Back)",
+            (TargetButton::Mouse5, Lang::En) => "Mouse 5 (Forward)",
+            (TargetButton::Middle, Lang::En) => "Middle Click",
+            (TargetButton::Right, Lang::En) => "Right Click",
+            (TargetButton::Mouse4, Lang::Tr) => "Mouse 4 (Geri)",
+            (TargetButton::Mouse5, Lang::Tr) => "Mouse 5 (İleri)",
+            (TargetButton::Middle, Lang::Tr) => "Orta Tık",
+            (TargetButton::Right, Lang::Tr) => "Sağ Tık",
+        }
+    }
+
+    pub fn short_label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (TargetButton::Mouse4, _) => "Mouse 4",
+            (TargetButton::Mouse5, _) => "Mouse 5",
+            (TargetButton::Middle, Lang::En) => "Middle",
+            (TargetButton::Middle, Lang::Tr) => "Orta Tık",
+            (TargetButton::Right, Lang::En) => "Right",
+            (TargetButton::Right, Lang::Tr) => "Sağ Tık",
+        }
+    }
+}
+
+fn apply_target_button_mapping(mcu: &mut [u8], target: TargetButton, release_inst: [u8; 2]) {
+    for btn in TargetButton::ALL {
+        let off = btn.mcu_offset();
+        mcu[off..off + 4].copy_from_slice(&btn.default_bytes());
+    }
+    let off = target.mcu_offset();
+    mcu[off..off + 2].copy_from_slice(&INST_CALL_MACRO0);
+    mcu[off + 2..off + 4].copy_from_slice(&release_inst);
+}
+
+/// Detect which physical target button currently has Macro 0 assigned in an MCU buffer.
+pub fn detect_target_button(mcu: &[u8]) -> TargetButton {
+    for btn in TargetButton::ALL {
+        let off = btn.mcu_offset();
+        if mcu.len() >= off + 2 && mcu[off..off + 2] == INST_CALL_MACRO0 {
+            return btn;
+        }
+    }
+    TargetButton::Mouse4
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -290,8 +371,8 @@ pub fn disassemble_macro(bytecode: &[u8], lang: Lang) -> String {
     lines.join("\n")
 }
 
-/// Decompile existing Macro 0 from a device snapshot into GUI steps + TriggerMode.
-pub fn decompile_macro0(snapshot: &DeviceSnapshot) -> (TriggerMode, Vec<MacroStep>) {
+/// Decompile existing Macro 0 from a device snapshot into (TargetButton, TriggerMode, Vec<MacroStep>).
+pub fn decompile_macro0(snapshot: &DeviceSnapshot) -> (TargetButton, TriggerMode, Vec<MacroStep>) {
     let m1_words = u32::from_le_bytes(
         snapshot.mcu[OFF_PTR_MACRO1..OFF_PTR_MACRO1 + 4]
             .try_into()
@@ -301,10 +382,9 @@ pub fn decompile_macro0(snapshot: &DeviceSnapshot) -> (TriggerMode, Vec<MacroSte
     let max_bytes = ((m1_words as usize) * 2).min(snapshot.spi.len());
     let slice = &snapshot.spi[..max_bytes];
 
-    let release_inst = [
-        snapshot.mcu[OFF_MOUSE4_RELEASE],
-        snapshot.mcu[OFF_MOUSE4_RELEASE + 1],
-    ];
+    let target = detect_target_button(&snapshot.mcu);
+    let rel_off = target.mcu_offset() + 2;
+    let release_inst = [snapshot.mcu[rel_off], snapshot.mcu[rel_off + 1]];
 
     let mut pos = 0;
     let has_toggle = slice.len() >= 2 && slice[0..2] == INST_TOGGLE_START;
@@ -375,15 +455,16 @@ pub fn decompile_macro0(snapshot: &DeviceSnapshot) -> (TriggerMode, Vec<MacroSte
         TriggerMode::OneShot
     };
 
-    (mode, steps)
+    (target, mode, steps)
 }
 
-/// Patch a cloned DeviceSnapshot with new Macro 0 bytecode & Mouse 4 trigger mode,
+/// Patch a cloned DeviceSnapshot with new Macro 0 bytecode, target button & trigger mode,
 /// shifting all subsequent macro/RGB pointers and recomputing the exact 32-bit checksum.
 pub fn patch_snapshot_macro0(
     snapshot: &DeviceSnapshot,
     new_macro0: &[u8],
     mode: TriggerMode,
+    target: TargetButton,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     if new_macro0.len() % 2 != 0 {
         return Err("Bytecode uzunluğu çift byte olmalıdır.".to_string());
@@ -448,13 +529,12 @@ pub fn patch_snapshot_macro0(
         }
     }
 
-    // Assign Mouse 4 press -> Call Macro 0 (03 b0), release -> 2e 26 or 2d 26
-    mcu[OFF_MOUSE4_PRESS..OFF_MOUSE4_PRESS + 2].copy_from_slice(&INST_CALL_MACRO0);
+    // Reset all assignable buttons to defaults, then assign selected target button -> Macro 0
     let rel = match mode {
         TriggerMode::HoldToLoop => INST_STOP_MACRO,
         TriggerMode::Toggle | TriggerMode::OneShot => INST_NOP,
     };
-    mcu[OFF_MOUSE4_RELEASE..OFF_MOUSE4_RELEASE + 2].copy_from_slice(&rel);
+    apply_target_button_mapping(&mut mcu, target, rel);
 
     // Recompute exact 32-bit checksum
     let csum = compute_checksum(&mcu, &spi);
@@ -608,12 +688,19 @@ pub fn read_device_snapshot(dev: &HidrawDevice) -> Result<DeviceSnapshot, String
         }
     }
 
-    // Detect if Mouse 4 release action is 2D 26 (HoldToLoop) by checking against live_csum
-    if compute_checksum(&mcu, &spi) != live_csum {
-        mcu[OFF_MOUSE4_RELEASE..OFF_MOUSE4_RELEASE + 2].copy_from_slice(&INST_STOP_MACRO);
-        if compute_checksum(&mcu, &spi) != live_csum {
-            mcu[OFF_MOUSE4_RELEASE..OFF_MOUSE4_RELEASE + 2].copy_from_slice(&INST_NOP);
+    // Auto-detect which target button & release mode is currently active by matching live_csum
+    let mut matched = false;
+    'search: for target in TargetButton::ALL {
+        for rel in [INST_NOP, INST_STOP_MACRO] {
+            apply_target_button_mapping(&mut mcu, target, rel);
+            if compute_checksum(&mcu, &spi) == live_csum {
+                matched = true;
+                break 'search;
+            }
         }
+    }
+    if !matched {
+        apply_target_button_mapping(&mut mcu, TargetButton::Mouse4, INST_NOP);
     }
 
     // Keep live header (magic + checksum) so GUI can display checksum match status
@@ -642,11 +729,24 @@ pub fn write_device_config(
     if mcu.len() < MCU_TOTAL_LEN {
         return Err("MCU tamponu beklenenden kısa.".to_string());
     }
-    if mcu[0x68..0x74] != EXPECTED_CORE_BTNS {
+    if mcu[OFF_LEFT_BTN..OFF_LEFT_BTN + 4] != EXPECTED_LEFT_BTN {
         return Err(
-            "Güvenlik engeli: Sol/Sağ/Orta tuş haritası bozuk görünüyor, yazma iptal edildi."
-                .to_string(),
+            "Safety block: Left Click mapping is invalid, write aborted.".to_string(),
         );
+    }
+    for btn in TargetButton::ALL {
+        let off = btn.mcu_offset();
+        let slot = &mcu[off..off + 4];
+        let is_default = slot == btn.default_bytes();
+        let is_macro = slot[0..2] == INST_CALL_MACRO0
+            && (slot[2..4] == INST_NOP || slot[2..4] == INST_STOP_MACRO);
+        if !is_default && !is_macro {
+            return Err(format!(
+                "Safety block: button slot 0x{:04x} has unexpected bytes {:02x?}, write aborted.",
+                MCU_BASE as usize + off,
+                slot
+            ));
+        }
     }
 
     // 1. Pre-write handshake (0x05, 0x2F read header, 0x0E, 0x20 enter SPI mode)
@@ -848,5 +948,37 @@ mod tests {
         .unwrap();
         // 300 = 255 (0xFF) + 45 (0x2D)
         assert_eq!(code, [0x01, 0x25, 0xff, 0x28, 0x2d, 0x28, 0x2f, 0x26]);
+    }
+
+    #[test]
+    fn test_target_button_patching_and_detection() {
+        let base_snap = DeviceSnapshot {
+            jedec_id: [0x5e, 0x60, 0x13],
+            mcu: BASE_MCU_TEMPLATE.to_vec(),
+            spi: vec![0u8; SPI_REGION_LEN],
+        };
+        let code = compile_macro(
+            &[MacroStep {
+                button: MouseButton::Left,
+                action: StepAction::Click,
+                delay_ms: 64,
+            }],
+            TriggerMode::Toggle,
+        )
+        .unwrap();
+
+        for target in TargetButton::ALL {
+            let (mcu, _spi) =
+                patch_snapshot_macro0(&base_snap, &code, TriggerMode::Toggle, target).unwrap();
+            assert_eq!(mcu[OFF_LEFT_BTN..OFF_LEFT_BTN + 4], EXPECTED_LEFT_BTN);
+            assert_eq!(detect_target_button(&mcu), target);
+            // Ensure all other target buttons were restored to their native defaults
+            for other in TargetButton::ALL {
+                if other != target {
+                    let off = other.mcu_offset();
+                    assert_eq!(&mcu[off..off + 4], &other.default_bytes());
+                }
+            }
+        }
     }
 }
